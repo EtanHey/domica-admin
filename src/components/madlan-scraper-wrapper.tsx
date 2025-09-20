@@ -74,6 +74,7 @@ export function MadlanScraperWrapper() {
   const [listings, setListings] = useState<MadlanListing[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isPrivateOnly, setIsPrivateOnly] = useState(false);
+  const [checkRecent, setCheckRecent] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(null);
   const [scrapingProgress, setScrapingProgress] = useState<ScrapingProgress | null>(null);
@@ -84,6 +85,8 @@ export function MadlanScraperWrapper() {
     totalFound: number;
     processed: number;
     timeElapsed: string;
+    skippedRecent?: number;
+    savedApiCalls?: number;
   } | null>(null);
 
   // Auto-open modal when scraping completes
@@ -187,9 +190,13 @@ export function MadlanScraperWrapper() {
       setSaveSuccess(true);
 
       // Show success toast with detailed info
+      const savedCount = Number(data.savedCount) || 0;
+      const updatedCount = Number(data.updatedCount) || 0;
+      const skippedCount = Number(data.skippedDuplicates) || 0;
+      
       toast({
         title: "🎉 נכסים נשמרו בהצלחה!",
-        description: `נשמרו ${data.savedCount} נכסים חדשים${data.updatedCount > 0 ? `, עודכנו ${data.updatedCount}` : ''}${data.skippedDuplicates > 0 ? `, דילגו על ${data.skippedDuplicates} כפולים` : ''}`,
+        description: `נשמרו ${savedCount} נכסים חדשים${updatedCount > 0 ? `, עודכנו ${updatedCount}` : ''}${skippedCount > 0 ? `, דילגו על ${skippedCount} כפולים` : ''}`,
         className: "border-green-200 bg-green-50 text-green-800",
       });
 
@@ -263,7 +270,7 @@ export function MadlanScraperWrapper() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ url: finalUrl, sessionId }),
+        body: JSON.stringify({ url: finalUrl, sessionId, checkRecent }),
       });
 
       if (!response.ok) {
@@ -271,7 +278,7 @@ export function MadlanScraperWrapper() {
       }
 
       const data = await response.json();
-      
+
       if (data.error) {
         throw new Error(data.error);
       }
@@ -279,13 +286,29 @@ export function MadlanScraperWrapper() {
       const endTime = Date.now();
       const timeElapsed = ((endTime - startTime) / 1000).toFixed(1) + ' שניות';
 
-      setListings(data.listings || []);
-      setLastScrapeStats({
-        totalFound: data.listings?.length || 0,
-        processed: data.listings?.length || 0,
-        timeElapsed
-      });
-      setScrapingComplete(true);
+      // Check if property already exists
+      if (data.alreadyExists) {
+        setError(`הנכס כבר קיים במערכת: ${data.existingProperty?.title || 'נכס קיים'}`);
+        setListings([]);
+        setLastScrapeStats({
+          totalFound: 0,
+          processed: 0,
+          timeElapsed,
+          skippedRecent: 1,
+          savedApiCalls: 1
+        });
+        setScrapingComplete(false);
+      } else {
+        setListings(data.listings || []);
+        setLastScrapeStats({
+          totalFound: data.summary?.totalFound || data.listings?.length || 0,
+          processed: data.listings?.length || 0,
+          timeElapsed,
+          skippedRecent: data.summary?.skippedRecent,
+          savedApiCalls: data.summary?.savedApiCalls
+        });
+        setScrapingComplete(true);
+      }
       
       // Clear progress after showing completion
       setTimeout(() => {
@@ -370,17 +393,32 @@ export function MadlanScraperWrapper() {
             </Button>
           </div>
 
-          <div className="flex items-center space-x-2 mb-4">
-            <Checkbox 
-              id="private-only"
-              checked={isPrivateOnly}
-              onCheckedChange={(checked) => setIsPrivateOnly(checked as boolean)}
-              disabled={isLoading}
-            />
-            <Label htmlFor="private-only" className="text-sm flex items-center gap-1">
-              <Target className="h-3 w-3" />
-              חיפוש עסקאות פרטיות בלבד
-            </Label>
+          <div className="flex flex-wrap gap-4 mb-4">
+            <div className="flex items-center space-x-2">
+              <Checkbox 
+                id="private-only"
+                checked={isPrivateOnly}
+                onCheckedChange={(checked) => setIsPrivateOnly(checked as boolean)}
+                disabled={isLoading}
+              />
+              <Label htmlFor="private-only" className="text-sm flex items-center gap-1">
+                <Target className="h-3 w-3" />
+                חיפוש עסקאות פרטיות בלבד
+              </Label>
+            </div>
+            
+            <div className="flex items-center space-x-2">
+              <Checkbox 
+                id="check-recent"
+                checked={checkRecent}
+                onCheckedChange={(checked) => setCheckRecent(checked as boolean)}
+                disabled={isLoading}
+              />
+              <Label htmlFor="check-recent" className="text-sm flex items-center gap-1 text-muted-foreground">
+                <Zap className="h-3 w-3" />
+                דלג על נכסים שנסרקו לאחרונה (איטי יותר)
+              </Label>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2 text-sm text-muted-foreground">
@@ -477,6 +515,11 @@ export function MadlanScraperWrapper() {
                   <div className="text-sm text-green-600 flex items-center gap-4">
                     <span>נמצאו {lastScrapeStats.totalFound} נכסים</span>
                     <span>זמן: {lastScrapeStats.timeElapsed}</span>
+                    {lastScrapeStats.skippedRecent && lastScrapeStats.skippedRecent > 0 && (
+                      <Badge className="bg-blue-100 text-blue-800">
+                        חסכנו {lastScrapeStats.savedApiCalls} קריאות API
+                      </Badge>
+                    )}
                     {saveSuccess && (
                       <Badge className="bg-green-200 text-green-800 animate-bounce">
                         נשמר! ✓

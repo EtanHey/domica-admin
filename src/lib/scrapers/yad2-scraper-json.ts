@@ -226,25 +226,36 @@ export class Yad2ScraperJSON {
         }
       }
 
-      // Extract price (look for numbers with ₪ or price indicators)
-      const pricePatterns = [
-        /(\d{1,3}(?:,\d{3})*)\s*₪/g,
-        /price[^>]*>.*?(\d{1,3}(?:,\d{3})*)/gi,
-        /מחיר[^>]*>.*?(\d{1,3}(?:,\d{3})*)/gi,
-      ];
-
+      // Check if price is explicitly not specified
       let price = 0;
-      for (const pattern of pricePatterns) {
-        const matches = [...content.matchAll(pattern)];
-        for (const match of matches) {
-          const priceNum = parseInt(match[1].replace(/,/g, ''));
-          if (priceNum > 1000 && priceNum < 50000) {
-            // Reasonable rent range
-            price = priceNum;
-            break;
+      if (content.includes('לא צוין מחיר')) {
+        console.log('Price explicitly marked as not specified');
+        price = 0;
+      } else {
+        // Extract price (look for numbers with ₪ or price indicators)
+        // But avoid the recommendations section
+        const recommendationsIndex = content.indexOf('נכסים דומים');
+        const mainContent = recommendationsIndex > 0 ? content.substring(0, recommendationsIndex) : content;
+
+        const pricePatterns = [
+          /(\d{1,3}(?:,\d{3})*)\s*₪/g,
+          /price[^>]*>₪?\s*([\d,]+)/gi,
+          /מחיר[^>]*>.*?(\d{1,3}(?:,\d{3})*)/gi,
+        ];
+
+        for (const pattern of pricePatterns) {
+          const matches = [...mainContent.matchAll(pattern)];
+          for (const match of matches) {
+            const priceNum = parseInt(match[1].replace(/,/g, ''));
+            if (priceNum > 1000 && priceNum < 50000) {
+              // Reasonable rent range
+              price = priceNum;
+              console.log(`Found price ${priceNum} using pattern: ${pattern.source}`);
+              break;
+            }
           }
+          if (price > 0) break;
         }
-        if (price > 0) break;
       }
 
       // If we found any real data, return a basic listing

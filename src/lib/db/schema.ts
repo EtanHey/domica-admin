@@ -196,6 +196,27 @@ export const scrapeMetadata = pgTable(
   })
 );
 
+// Madlan scrape tracking table to avoid re-scraping recent properties
+export const madlanScrapeTracking = pgTable(
+  'madlan_scrape_tracking',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    propertyUrl: text('property_url').notNull().unique(),
+    propertyId: uuid('property_id').references(() => properties.id, { onDelete: 'set null' }),
+    lastScrapedAt: timestamp('last_scraped_at', { withTimezone: true }).defaultNow().notNull(),
+    title: text('title'),
+    price: decimal('price', { precision: 10, scale: 2 }),
+    sourceListUrl: text('source_list_url'),
+    scrapedData: jsonb('scraped_data'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    urlIdx: index('idx_madlan_scrape_url').on(table.propertyUrl),
+    scrapedAtIdx: index('idx_madlan_scraped_at').on(table.lastScrapedAt),
+  })
+);
+
 // Relations
 export const landlordsRelations = relations(landlords, ({ many }) => ({
   properties: many(properties),

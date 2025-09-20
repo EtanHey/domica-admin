@@ -15,7 +15,15 @@ interface ScrapeYad2Response {
   created: number;
   updated: number;
   duplicates: number;
+  outdated?: number;
   message: string;
+  comparisons?: Array<{
+    scraped: any;
+    existing: any;
+    type: 'duplicate' | 'outdated';
+    crossPlatform?: boolean;
+    hoursSinceUpdate?: number;
+  }>;
 }
 
 export function useScrapeYad2() {

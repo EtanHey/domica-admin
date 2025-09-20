@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Home, Search, ChevronDown, Facebook } from 'lucide-react';
+import { Home, Search, ChevronDown, Facebook, List } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,6 +22,14 @@ export function HeaderNav() {
       >
         <Home className="h-5 w-5" />
         בית
+      </Link>
+
+      <Link
+        href="/properties"
+        className="flex items-center gap-3 rounded-md px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
+      >
+        <List className="h-5 w-5" />
+        נכסים
       </Link>
 
       <DropdownMenu>

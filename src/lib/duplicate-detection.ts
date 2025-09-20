@@ -32,60 +32,108 @@ export class DuplicateDetectionService {
       if (property.sourceId && property.sourcePlatform) {
         const { data: exactMatch, error } = await this.supabase
           .from('properties')
-          .select('*')
+          .select(`
+            *,
+            property_location (
+              address,
+              city,
+              neighborhood,
+              formatted_address
+            )
+          `)
           .eq('source_id', property.sourceId)
           .eq('source_platform', property.sourcePlatform)
           .single();
 
         if (exactMatch && !error) {
           console.log(`Found exact duplicate by sourceId: ${property.sourceId}`);
+          // Flatten location data for easier access
+          if (exactMatch.property_location && exactMatch.property_location.length > 0) {
+            exactMatch.formatted_address = exactMatch.property_location[0].formatted_address;
+            exactMatch.city = exactMatch.property_location[0].city;
+            exactMatch.neighborhood = exactMatch.property_location[0].neighborhood;
+          }
           return { isDuplicate: true, matchedProperty: exactMatch };
         }
       }
 
       // 2. Check for similar properties based on combination of fields
-      // This helps catch duplicates when sourceId might be different
-      if (property.title && property.price) {
+      // This helps catch duplicates across different platforms
+      if (property.title) {
+        // First, try fuzzy title matching
+        // Extract the core address from the title (usually the first part)
+        const coreTitle = property.title.split(',')[0].trim();
+
         const { data: similarProperties, error } = await this.supabase
           .from('properties')
-          .select('*')
-          .eq('title', property.title)
-          .eq('price_per_month', property.price)
-          .eq('source_platform', property.sourcePlatform || 'facebook');
+          .select(`
+            *,
+            property_location (
+              address,
+              city,
+              neighborhood,
+              formatted_address
+            )
+          `)
+          .or(`title.ilike.%${coreTitle}%`);
+          // Using fuzzy matching on title to catch variations
 
         if (similarProperties && similarProperties.length > 0) {
           // For each similar property, check if it's truly a duplicate
           for (const similarProperty of similarProperties) {
-            // Check if created recently (within last hour)
-            const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-            if (similarProperty.created_at && similarProperty.created_at > oneHourAgo) {
-              // Second level check: Compare more details to ensure it's truly a duplicate
-              const descriptionMatch = this.compareDescriptions(
-                property.description,
-                similarProperty.description
-              );
-              const locationMatch =
-                property.locationText === similarProperty.location_text ||
-                (!property.locationText && !similarProperty.location_text);
-              const bedroomsMatch =
-                property.bedrooms === similarProperty.bedrooms ||
-                (!property.bedrooms && !similarProperty.bedrooms);
+            // Calculate similarity score
+            let similarityScore = 0;
 
-              // Consider it a duplicate only if at least 2 of these match
-              const matchCount = [descriptionMatch, locationMatch, bedroomsMatch].filter(
-                Boolean
-              ).length;
+            // Title similarity (core part must match)
+            const similarCoreTitle = similarProperty.title.split(',')[0].trim();
+            if (coreTitle.toLowerCase() === similarCoreTitle.toLowerCase()) {
+              similarityScore += 3; // Strong match on core address
+            }
 
-              if (matchCount >= 2) {
-                console.log(
-                  `Found similar duplicate by title+price with ${matchCount}/3 additional matches: ${property.title}`
-                );
-                return { isDuplicate: true, matchedProperty: similarProperty };
-              } else {
-                console.log(
-                  `Similar property found but only ${matchCount}/3 additional fields match - not a duplicate`
-                );
+            // Price similarity (allow some variation)
+            if (property.price && similarProperty.price_per_month) {
+              const priceDiff = Math.abs(property.price - similarProperty.price_per_month);
+              const priceRatio = priceDiff / Math.max(property.price, similarProperty.price_per_month);
+              if (priceRatio < 0.3) { // Within 30% price difference
+                similarityScore += 2;
               }
+            }
+
+            // Description similarity
+            if (this.compareDescriptions(property.description, similarProperty.description)) {
+              similarityScore += 2;
+            }
+
+            // Location/city match
+            const propertyCity = property.locationText?.split(',').pop()?.trim();
+            const similarCity = similarProperty.city || similarProperty.property_location?.[0]?.city;
+            if (propertyCity && similarCity && propertyCity.toLowerCase().includes(similarCity.toLowerCase())) {
+              similarityScore += 1;
+            }
+
+            // Room count similarity
+            if (property.bedrooms && similarProperty.bedrooms) {
+              if (Math.abs(property.bedrooms - similarProperty.bedrooms) <= 1) {
+                similarityScore += 1;
+              }
+            }
+
+            // Consider it a duplicate if similarity score is high enough
+            if (similarityScore >= 4) {
+              console.log(
+                `Found cross-platform duplicate with score ${similarityScore}: "${property.title}" matches "${similarProperty.title}"`
+              );
+              // Flatten location data for easier access
+              if (similarProperty.property_location && similarProperty.property_location.length > 0) {
+                similarProperty.formatted_address = similarProperty.property_location[0].formatted_address;
+                similarProperty.city = similarProperty.property_location[0].city;
+                similarProperty.neighborhood = similarProperty.property_location[0].neighborhood;
+              }
+              return { isDuplicate: true, matchedProperty: similarProperty };
+            } else if (similarityScore >= 2) {
+              console.log(
+                `Possible match found with score ${similarityScore}, but not confident enough to mark as duplicate`
+              );
             }
           }
         }
