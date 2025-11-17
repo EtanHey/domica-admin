@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
     for (const pattern of urlPatterns) {
       const { data, error } = await supabase
         .from('properties')
-        .select('source_url, created_at, title, price_per_month')
+        .select('source_url, created_at, last_seen_at, updated_at, title, price_per_month')
         .eq('source_platform', 'madlan')
         .like('source_url', pattern);
 
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
               existingUrlObj.pathname === checkUrlObj.pathname) {
             alreadyScraped.push({
               url,
-              lastScrapedAt: existing.created_at,
+              lastScrapedAt: existing.last_seen_at || existing.updated_at || existing.created_at,
               title: existing.title,
               price: existing.price_per_month
             });
@@ -88,7 +88,7 @@ export async function POST(request: NextRequest) {
           if (existing.source_url === url) {
             alreadyScraped.push({
               url,
-              lastScrapedAt: existing.created_at,
+              lastScrapedAt: existing.last_seen_at || existing.updated_at || existing.created_at,
               title: existing.title,
               price: existing.price_per_month
             });

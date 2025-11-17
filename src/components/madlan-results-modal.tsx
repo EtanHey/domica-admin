@@ -61,6 +61,12 @@ interface MadlanListing {
   contactName: string;
   contactPhone: string;
   isPromoted: boolean;
+  isUpdate?: boolean;
+  existingProperty?: {
+    title: string;
+    price?: number;
+    lastScrapedAt: string;
+  };
 }
 
 interface SaveStatus {
@@ -389,6 +395,80 @@ export function MadlanResultsModal({
                 >
                   <ScrollArea className="h-full">
                     <div className="space-y-4 pr-4">
+                      {/* Show comparison if any listings are updates */}
+                      {listings.some(l => l.isUpdate) && listings.map((listing) =>
+                        listing.isUpdate && listing.existingProperty ? (
+                          <Card key={`comparison-${listing.id}`} className="border-blue-500 bg-blue-500/10">
+                            <CardContent className="p-4">
+                              <div className="flex items-center gap-2 mb-3">
+                                <Badge className="bg-blue-600 text-white">
+                                  השוואת עדכון
+                                </Badge>
+                                <span className="text-sm font-semibold">{listing.title}</span>
+                              </div>
+
+                              <div className="bg-blue-900 rounded-lg p-3 shadow-sm border border-blue-800">
+                                <table className="w-full text-sm">
+                                  <thead>
+                                    <tr className="border-b border-blue-700">
+                                      <th className="text-right pb-2 font-medium text-blue-100">שדה</th>
+                                      <th className="text-right pb-2 font-medium text-blue-100">ערך קודם</th>
+                                      <th className="text-right pb-2 font-medium text-blue-100">ערך חדש</th>
+                                      <th className="text-right pb-2 font-medium text-blue-100">שינוי</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-blue-700">
+                                    {/* Price comparison */}
+                                    <tr className={listing.existingProperty.price !== listing.price ? 'bg-yellow-500/20' : ''}>
+                                      <td className="py-2 flex items-center gap-1">
+                                        <DollarSign className="h-4 w-4 text-blue-300" />
+                                        <span className="text-blue-50">מחיר</span>
+                                      </td>
+                                      <td className="py-2 text-blue-200">
+                                        ₪{listing.existingProperty.price?.toLocaleString('he-IL') || 'לא צוין'}
+                                      </td>
+                                      <td className="py-2 font-semibold text-white">
+                                        ₪{listing.price.toLocaleString('he-IL')}
+                                      </td>
+                                      <td className="py-2">
+                                        {listing.existingProperty.price && listing.price !== listing.existingProperty.price ? (
+                                          <span className={listing.price > listing.existingProperty.price ? 'text-red-400' : 'text-green-400'}>
+                                            {listing.price > listing.existingProperty.price ? '↑' : '↓'}
+                                            {Math.abs(listing.price - listing.existingProperty.price).toLocaleString('he-IL')}₪
+                                          </span>
+                                        ) : (
+                                          <span className="text-blue-300">ללא שינוי</span>
+                                        )}
+                                      </td>
+                                    </tr>
+
+                                    {/* Last updated */}
+                                    <tr>
+                                      <td className="py-2 flex items-center gap-1">
+                                        <Calendar className="h-4 w-4 text-blue-300" />
+                                        <span className="text-blue-50">עדכון אחרון</span>
+                                      </td>
+                                      <td className="py-2 text-blue-200">
+                                        {new Date(listing.existingProperty.lastScrapedAt).toLocaleDateString('he-IL')}
+                                      </td>
+                                      <td className="py-2 text-cyan-300 font-semibold">
+                                        {new Date().toLocaleDateString('he-IL')}
+                                      </td>
+                                      <td className="py-2">
+                                        <span className="text-blue-300 text-xs">
+                                          {Math.floor((new Date().getTime() - new Date(listing.existingProperty.lastScrapedAt).getTime()) / (1000 * 60 * 60 * 24))} ימים
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  </tbody>
+                                </table>
+                              </div>
+                            </CardContent>
+                          </Card>
+                        ) : null
+                      )}
+
+                      {/* Regular listings */}
                       {listings.map((listing, index) => (
                         <Card 
                           key={listing.id} 
@@ -408,6 +488,13 @@ export function MadlanResultsModal({
                                   <div className="flex items-center justify-center h-full">
                                     <Home className="h-8 w-8 text-gray-400" />
                                   </div>
+                                )}
+                                {listing.isUpdate && (
+                                  <Badge
+                                    className="absolute top-2 left-2 bg-blue-600 text-white shadow-lg"
+                                  >
+                                    עדכון נכס קיים
+                                  </Badge>
                                 )}
                                 {listing.isPromoted && (
                                   <Badge className="absolute top-2 right-2 bg-orange-500 border-orange-600">
@@ -440,7 +527,14 @@ export function MadlanResultsModal({
                                 <div className="flex flex-wrap gap-3 text-sm">
                                   <div className="flex items-center gap-1 font-bold text-green-600">
                                     <DollarSign className="h-4 w-4" />
-                                    <span>{formatPrice(listing.price)}</span>
+                                    <div className="flex flex-col">
+                                      <span>{formatPrice(listing.price)}</span>
+                                      {listing.isUpdate && listing.existingProperty?.price && listing.existingProperty.price !== listing.price && (
+                                        <span className="text-xs text-gray-500 line-through font-normal">
+                                          היה: {formatPrice(listing.existingProperty.price)}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
                                   <div className="flex items-center gap-1">
                                     <Bed className="h-4 w-4 text-blue-600" />

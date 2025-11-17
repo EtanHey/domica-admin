@@ -47,6 +47,10 @@ interface MadlanListing {
   contactName: string;
   contactPhone: string;
   isPromoted: boolean;
+  sourceUrl?: string;
+  existingProperty?: any;
+  lastScrapedAt?: string;
+  isUpdate?: boolean;
 }
 
 interface SaveStatus {
@@ -87,6 +91,7 @@ export function MadlanScraperWrapper() {
     timeElapsed: string;
     skippedRecent?: number;
     savedApiCalls?: number;
+    updated?: number;
   } | null>(null);
 
   // Auto-open modal when scraping completes
@@ -98,42 +103,55 @@ export function MadlanScraperWrapper() {
   }, [scrapingComplete, listings.length]);
 
   // Poll for real-time progress updates
-  const pollProgress = async (sessionId: string) => {
+  const pollProgress = (sessionId: string) => {
     const maxAttempts = 300; // 5 minutes max (every 1000ms)
     let attempts = 0;
-    
+    let pollingStopped = false;
+
+    const stopPolling = () => {
+      pollingStopped = true;
+      console.log('Polling manually stopped');
+    };
+
     const poll = async (): Promise<void> => {
+      if (pollingStopped) return;
+
       try {
         attempts++;
         const response = await fetch(`/api/scrape-madlan-progress?sessionId=${sessionId}`);
         const data = await response.json();
-        
+
         if (data.progress) {
           setScrapingProgress(data.progress);
-          
+
           // If complete or error, stop polling
           if (data.progress.stage === 'complete' || data.progress.stage === 'error') {
+            console.log('Polling stopped: stage is', data.progress.stage);
             return;
           }
-          
+
           // Continue polling if still in progress and under max attempts
-          if (attempts < maxAttempts) {
+          if (attempts < maxAttempts && !pollingStopped) {
             setTimeout(poll, 1000); // Poll every second
           }
-        } else if (attempts < maxAttempts) {
+        } else if (attempts < maxAttempts && !pollingStopped) {
           // No progress yet, keep polling
           setTimeout(poll, 1000);
         }
       } catch (error) {
         console.error('Progress polling error:', error);
         // Continue polling on error if under max attempts
-        if (attempts < maxAttempts) {
+        if (attempts < maxAttempts && !pollingStopped) {
           setTimeout(poll, 2000); // Wait a bit longer on error
         }
       }
     };
-    
+
+    // Start polling
     poll();
+
+    // Return function to stop polling
+    return stopPolling;
   };
 
   const handleSaveToSupabase = async () => {
@@ -189,6 +207,59 @@ export function MadlanScraperWrapper() {
       // Trigger success animation
       setSaveSuccess(true);
 
+      // After successful save, update the listings with fresh last_seen_at dates
+      // This ensures the UI shows current timestamps instead of old ones
+      if (data.updatedCount > 0 || data.savedCount > 0) {
+        // Re-check the URLs to get updated timestamps
+        const urls = listings.map(listing => {
+          // Construct the full URL if needed
+          if (!listing.sourceUrl || !listing.sourceUrl.includes('madlan.co.il')) {
+            return `https://www.madlan.co.il/listings/${listing.id}`;
+          }
+          return listing.sourceUrl;
+        });
+
+        try {
+          const checkResponse = await fetch('/api/check-madlan-scraped', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ urls }),
+          });
+
+          if (checkResponse.ok) {
+            const checkData = await checkResponse.json();
+
+            // Update listings with fresh timestamps
+            const updatedListings = listings.map(listing => {
+              const freshData = checkData.alreadyScraped?.find(
+                (scraped: any) => scraped.url.includes(listing.id) ||
+                                 scraped.title === listing.title
+              );
+
+              if (freshData) {
+                return {
+                  ...listing,
+                  lastScrapedAt: freshData.lastScrapedAt,
+                  existingProperty: {
+                    ...listing.existingProperty,
+                    last_seen_at: freshData.lastScrapedAt,
+                    updated_at: freshData.lastScrapedAt
+                  }
+                };
+              }
+              return listing;
+            });
+
+            setListings(updatedListings);
+          }
+        } catch (error) {
+          console.error('Error refreshing timestamps:', error);
+          // Non-critical error, don't show to user
+        }
+      }
+
       // Show success toast with detailed info
       const savedCount = Number(data.savedCount) || 0;
       const updatedCount = Number(data.updatedCount) || 0;
@@ -242,8 +313,9 @@ export function MadlanScraperWrapper() {
     setSaveStatus(null);
     setListings([]);
     setLastScrapeStats(null);
-    
+
     const startTime = Date.now();
+    let stopPolling: (() => void) | null = null;
 
     try {
       // Modify URL to add private filter if needed
@@ -260,9 +332,9 @@ export function MadlanScraperWrapper() {
 
       // Generate unique session ID for progress tracking
       const sessionId = `madlan_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      
+
       // Start polling for progress updates
-      pollProgress(sessionId);
+      stopPolling = pollProgress(sessionId);
 
       // Start actual scraping with session ID
       const response = await fetch('/api/scrape-madlan', {
@@ -286,8 +358,8 @@ export function MadlanScraperWrapper() {
       const endTime = Date.now();
       const timeElapsed = ((endTime - startTime) / 1000).toFixed(1) + ' שניות';
 
-      // Check if property already exists
-      if (data.alreadyExists) {
+      // Check if property already exists but not allowing updates
+      if (data.alreadyExists && !data.isUpdate) {
         setError(`הנכס כבר קיים במערכת: ${data.existingProperty?.title || 'נכס קיים'}`);
         setListings([]);
         setLastScrapeStats({
@@ -299,18 +371,39 @@ export function MadlanScraperWrapper() {
         });
         setScrapingComplete(false);
       } else {
-        setListings(data.listings || []);
+        // Handle property update case
+        if (data.isUpdate && data.existingProperty) {
+          console.log('Property update detected:', data.existingProperty.title);
+          // Show update message
+          toast({
+            title: "🔄 עדכון נכס קיים",
+            description: `הנכס "${data.existingProperty.title}" נמצא במערכת ויעודכן עם הנתונים החדשים`,
+            className: "border-blue-200 bg-blue-50 text-blue-800",
+          });
+
+          // Mark the listings as updates and include existing property info
+          const listingsWithUpdateInfo = (data.listings || []).map((listing: MadlanListing) => ({
+            ...listing,
+            isUpdate: true,
+            existingProperty: data.existingProperty
+          }));
+          setListings(listingsWithUpdateInfo);
+        } else {
+          setListings(data.listings || []);
+        }
         setLastScrapeStats({
           totalFound: data.summary?.totalFound || data.listings?.length || 0,
           processed: data.listings?.length || 0,
           timeElapsed,
           skippedRecent: data.summary?.skippedRecent,
-          savedApiCalls: data.summary?.savedApiCalls
+          savedApiCalls: data.summary?.savedApiCalls,
+          updated: data.summary?.updated
         });
         setScrapingComplete(true);
       }
-      
-      // Clear progress after showing completion
+
+      // Stop polling and clear progress after showing completion
+      if (stopPolling) stopPolling();
       setTimeout(() => {
         setScrapingProgress(null);
       }, 2000);
@@ -319,6 +412,8 @@ export function MadlanScraperWrapper() {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת הנתונים');
       setListings([]);
       setScrapingProgress(null);
+      // Stop polling on error too
+      if (stopPolling) stopPolling();
     } finally {
       setIsLoading(false);
     }

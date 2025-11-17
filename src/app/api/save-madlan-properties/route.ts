@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { geocodeAddress } from '@/lib/geocoding';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -84,6 +85,33 @@ export async function POST(request: NextRequest) {
           }
         }
 
+        // Extract bathrooms from amenities
+        let bathroomCount = null;
+        if (madlanProperty.amenities && Array.isArray(madlanProperty.amenities)) {
+          const bathroomAmenities = madlanProperty.amenities.filter((a: string) =>
+            a.includes('שירותים') || a.includes('מקלחת') || a.includes('אמבטיה')
+          );
+          if (bathroomAmenities.length > 0) {
+            bathroomCount = bathroomAmenities.length;
+          }
+        }
+
+        // Geocode address to get bilingual addresses and coordinates
+        let geocodedData = null;
+        const fullAddress = [madlanProperty.address, madlanProperty.neighborhood, madlanProperty.city]
+          .filter(Boolean)
+          .join(', ');
+
+        if (fullAddress) {
+          console.log(`Geocoding address: ${fullAddress}`);
+          geocodedData = await geocodeAddress(fullAddress);
+          if (geocodedData) {
+            console.log(`✓ Geocoded: ${geocodedData.addressHe} / ${geocodedData.addressEn}`);
+          } else {
+            console.warn(`✗ Geocoding failed for: ${fullAddress}`);
+          }
+        }
+
         // Check for potential duplicates by address and price (fuzzy matching)
         if (madlanProperty.address && madlanProperty.city) {
           const { data: similarProperties } = await supabase
@@ -110,7 +138,7 @@ export async function POST(request: NextRequest) {
             price_per_month: madlanProperty.price,
             currency: 'ILS',
             bedrooms: Math.floor(madlanProperty.rooms),
-            bathrooms: null,
+            bathrooms: bathroomCount,
             square_meters: madlanProperty.area || null,
             property_type: madlanProperty.propertyType,
             available_date: availableDate,
@@ -123,6 +151,8 @@ export async function POST(request: NextRequest) {
             first_seen_at: new Date().toISOString(),
             last_seen_at: new Date().toISOString(),
             scraped_at: new Date().toISOString(),
+            address_he: geocodedData?.addressHe || null,
+            address_en: geocodedData?.addressEn || null,
           })
           .select()
           .single();
@@ -150,6 +180,9 @@ export async function POST(request: NextRequest) {
               formatted_address: [madlanProperty.address, madlanProperty.neighborhood, madlanProperty.city]
                 .filter(Boolean)
                 .join(', '),
+              latitude: geocodedData?.latitude || null,
+              longitude: geocodedData?.longitude || null,
+              place_id: geocodedData?.placeId || null,
             });
 
           if (locationError) {

@@ -138,8 +138,17 @@ async function scrapeSingleMadlanProperty(
         // Remove duplicates
         const uniqueAmenities = [...new Set(extractedAmenities)];
 
+        // Extract the actual property ID from the source URL if available
+        let propertyId = `madlan_${Date.now()}_${index}`;
+        if (fullUrl) {
+          const urlMatch = fullUrl.match(/\/listings\/([^/?]+)/);
+          if (urlMatch && urlMatch[1]) {
+            propertyId = urlMatch[1];  // Use the actual Madlan property ID
+          }
+        }
+
         const listing: MadlanListing = {
-          id: `madlan_${Date.now()}_${index}`,
+          id: propertyId,
           title: prop.title || 'דירה להשכרה',
           price: parseInt(prop.price?.toString().replace(/[^\d]/g, '') || '0'),
           address: prop.address || '',
@@ -253,30 +262,47 @@ export async function POST(request: NextRequest) {
           const checkData = await checkResponse.json();
 
           if (checkData.alreadyScraped && checkData.alreadyScraped.length > 0) {
-            // Property was recently scraped
             const existing = checkData.alreadyScraped[0];
-            console.log(`Property already scraped recently: ${existing.title}`);
 
-            if (sessionId) {
-              progressTracker.updateProgress(sessionId, {
-                stage: 'complete',
-                message: `הנכס כבר נגרד לאחרונה: ${existing.title}`,
-                percentage: 100
-              });
-            }
+            // Check how old the existing scrape is
+            const scrapedDate = new Date(existing.lastScrapedAt);
+            const now = new Date();
+            const daysSinceScraped = (now.getTime() - scrapedDate.getTime()) / (1000 * 60 * 60 * 24);
 
-            return NextResponse.json({
-              listings: [],
-              sessionId,
-              alreadyExists: true,
-              existingProperty: existing,
-              summary: {
-                totalFound: 0,
-                newlyScraped: 0,
-                skippedRecent: 1,
-                savedApiCalls: 1
+            console.log(`Property exists: ${existing.title}, scraped ${daysSinceScraped.toFixed(1)} days ago`);
+
+            // Allow re-scraping if it's been more than 7 days
+            const RESCRAPE_AFTER_DAYS = 7;
+
+            if (daysSinceScraped < RESCRAPE_AFTER_DAYS) {
+              // Property was recently scraped
+              console.log(`Property scraped too recently (${daysSinceScraped.toFixed(1)} < ${RESCRAPE_AFTER_DAYS} days)`);
+
+              if (sessionId) {
+                progressTracker.updateProgress(sessionId, {
+                  stage: 'complete',
+                  message: `הנכס כבר נגרד לאחרונה: ${existing.title}`,
+                  percentage: 100
+                });
               }
-            });
+
+              return NextResponse.json({
+                listings: [],
+                sessionId,
+                alreadyExists: true,
+                existingProperty: existing,
+                summary: {
+                  totalFound: 0,
+                  newlyScraped: 0,
+                  skippedRecent: 1,
+                  savedApiCalls: 1
+                }
+              });
+            } else {
+              // Property is old enough to re-scrape for updates
+              console.log(`Property is old enough to re-scrape (${daysSinceScraped.toFixed(1)} >= ${RESCRAPE_AFTER_DAYS} days)`);
+              // Continue with scraping...
+            }
           }
 
           if (sessionId) {
@@ -285,6 +311,20 @@ export async function POST(request: NextRequest) {
               message: 'מגרד נכס בודד...',
               percentage: 20
             });
+          }
+
+          // Track if this is an update
+          let existingPropertyForUpdate = null;
+          if (checkData.alreadyScraped && checkData.alreadyScraped.length > 0) {
+            const existing = checkData.alreadyScraped[0];
+            const scrapedDate = new Date(existing.lastScrapedAt);
+            const now = new Date();
+            const daysSinceScraped = (now.getTime() - scrapedDate.getTime()) / (1000 * 60 * 60 * 24);
+
+            if (daysSinceScraped >= 7) {
+              // This is an update, not a new property
+              existingPropertyForUpdate = existing;
+            }
           }
 
           // Scrape the single property directly
@@ -297,7 +337,9 @@ export async function POST(request: NextRequest) {
             if (sessionId) {
               progressTracker.updateProgress(sessionId, {
                 stage: 'complete',
-                message: 'גירוד הושלם! נמצא נכס אחד',
+                message: existingPropertyForUpdate ?
+                  `עדכון הושלם! הנכס עודכן` :
+                  'גירוד הושלם! נמצא נכס אחד',
                 percentage: 100
               });
             }
@@ -305,9 +347,12 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({
               listings: [listing],
               sessionId,
+              isUpdate: !!existingPropertyForUpdate,
+              existingProperty: existingPropertyForUpdate,
               summary: {
                 totalFound: 1,
-                newlyScraped: 1,
+                newlyScraped: existingPropertyForUpdate ? 0 : 1,
+                updated: existingPropertyForUpdate ? 1 : 0,
                 skippedRecent: 0,
                 savedApiCalls: 0
               }
