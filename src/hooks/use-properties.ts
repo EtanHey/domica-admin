@@ -16,14 +16,22 @@ interface PropertyFilters {
   sourcePlatform?: 'yad2' | 'facebook' | 'madlan';
 }
 
+interface PropertiesData {
+  properties: any[];
+  totalCount: number;
+  totalPages: number;
+  page: number;
+  limit: number;
+}
+
 // Fetch all properties with optional filters and pagination
-export function useProperties(filters?: PropertyFilters) {
+export function useProperties(filters?: PropertyFilters, options?: any) {
   const page = filters?.page || 1;
   const limit = filters?.limit || 20;
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
-  return useQuery({
+  return useQuery<PropertiesData>({
     queryKey: filters ? QueryKeys.properties.list(filters) : QueryKeys.properties.all,
     queryFn: async () => {
       let query = supabase
@@ -98,6 +106,7 @@ export function useProperties(filters?: PropertyFilters) {
         totalPages: Math.ceil((count || 0) / limit),
       };
     },
+    ...options,
   });
 }
 

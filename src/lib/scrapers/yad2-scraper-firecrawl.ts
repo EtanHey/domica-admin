@@ -534,8 +534,20 @@ export class Yad2ScraperFirecrawl {
       if (price === 0 || !title) {
         console.log('Falling back to manual parsing...');
 
-        // Extract price manually if needed
-        if (price === 0) {
+        // Check if price is explicitly not specified
+        if (markdown.includes('לא צוין מחיר') || html.includes('לא צוין מחיר')) {
+          console.log('Price explicitly marked as not specified');
+          price = 0;
+        } else if (price === 0) {
+          // Extract price manually, but avoid recommendations section
+          const recommendationsIndex = Math.min(
+            markdown.indexOf('נכסים דומים') > 0 ? markdown.indexOf('נכסים דומים') : Infinity,
+            html.indexOf('נכסים דומים') > 0 ? html.indexOf('נכסים דומים') : Infinity
+          );
+
+          const mainMarkdown = recommendationsIndex < Infinity ? markdown.substring(0, recommendationsIndex) : markdown;
+          const mainHtml = recommendationsIndex < Infinity ? html.substring(0, recommendationsIndex) : html;
+
           const pricePatterns = [
             /₪\s*([\d,]+)/,
             /price[^>]*>₪?\s*([\d,]+)/i,
@@ -547,14 +559,14 @@ export class Yad2ScraperFirecrawl {
           ];
 
           for (const pattern of pricePatterns) {
-            const match = markdown.match(pattern) || html.match(pattern);
+            const match = mainMarkdown.match(pattern) || mainHtml.match(pattern);
             if (match) {
               if (pattern.toString().includes('מיליון')) {
                 price = Math.round(parseFloat(match[1]) * 1000000);
               } else {
                 price = parseInt(match[1].replace(/,/g, ''));
               }
-              if (price > 0) {
+              if (price > 0 && price < 50000) { // Reasonable rent range
                 console.log(`Found price ${price} using pattern: ${pattern}`);
                 break;
               }

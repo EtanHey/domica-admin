@@ -212,7 +212,12 @@ export class Yad2Scraper {
   /**
    * Save listing to Supabase with duplicate detection
    */
-  async saveListing(listing: Yad2Listing): Promise<'created' | 'updated' | 'duplicate' | 'error'> {
+  async saveListing(listing: Yad2Listing): Promise<{
+    status: 'created' | 'updated' | 'duplicate' | 'outdated' | 'error';
+    existingProperty?: any;
+    hoursSinceUpdate?: number;
+    crossPlatform?: boolean;
+  }> {
     try {
       // Extract location coordinates if possible (for now, using a placeholder)
       // In production, you'd use a geocoding service
@@ -240,32 +245,48 @@ export class Yad2Scraper {
         },
       };
 
-      // Check for duplicates
-      const duplicateResult = await duplicateDetector.checkForDuplicate(propertyInput);
+      // Check for duplicates - pass locationText for the duplicate detector
+      const duplicateResult = await duplicateDetector.checkForDuplicate({
+        ...propertyInput,
+        locationText: listing.location,
+        bedrooms: listing.rooms ? Math.floor(listing.rooms - 1) : undefined,
+      });
 
       if (duplicateResult.isDuplicate && duplicateResult.matchedProperty) {
-        console.log(`Duplicate found for "${listing.title}", updating existing property...`);
-        // Update existing listing with same source - use properties table
-        const { error: updateError } = await supabase
-          .from('properties')
-          .update({
-            title: listing.title,
-            description: listing.description,
-            price_per_month: listing.price,
-            currency: listing.currency,
-            bedrooms: Math.floor(listing.rooms - 1),
-            square_meters: listing.size_sqm,
-            property_type: listing.property_type,
-            last_seen_at: new Date().toISOString(),
-          })
-          .eq('source_id', listing.yad2_id)
-          .eq('source_platform', 'yad2');
+        // Check if it's from the same platform or different
+        const isSamePlatform = duplicateResult.matchedProperty.source_platform === 'yad2';
 
-        if (updateError) {
-          console.error('Error updating listing:', updateError);
-          throw updateError;
+        if (isSamePlatform) {
+          // Same platform - check how long since last update
+          const lastSeen = duplicateResult.matchedProperty.last_seen_at || duplicateResult.matchedProperty.created_at;
+          const hoursSinceUpdate = (Date.now() - new Date(lastSeen).getTime()) / (1000 * 60 * 60);
+
+          // If updated recently (within 24 hours), consider it a duplicate
+          if (hoursSinceUpdate < 24) {
+            console.log(`Recent duplicate found for "${listing.title}", skipping...`);
+            return {
+              status: 'duplicate',
+              existingProperty: duplicateResult.matchedProperty,
+              hoursSinceUpdate
+            };
+          }
+
+          // Otherwise, offer to update the existing property
+          console.log(`Outdated property found "${listing.title}" (${hoursSinceUpdate.toFixed(1)} hours old)...`);
+          return {
+            status: 'outdated',
+            existingProperty: duplicateResult.matchedProperty,
+            hoursSinceUpdate
+          };
+        } else {
+          // Different platform - this is a cross-platform duplicate
+          console.log(`Cross-platform duplicate found: "${listing.title}" from ${duplicateResult.matchedProperty.source_platform}`);
+          return {
+            status: 'duplicate',
+            existingProperty: duplicateResult.matchedProperty,
+            crossPlatform: true
+          };
         }
-        return 'updated';
       }
 
       // Only create new listing if not a duplicate
@@ -493,13 +514,20 @@ export class Yad2Scraper {
 
           if (metadataError) throw metadataError;
         }
-      }
 
-      console.log(`Successfully saved listing: ${listing.title}`);
-      return 'created';
+        console.log(`Successfully saved listing: ${listing.title}`);
+        return { status: 'created' };
+      } else {
+        // Duplicate found but not creating new entry
+        console.log(`Duplicate found, skipping: ${listing.title}`);
+        return {
+          status: 'duplicate',
+          existingProperty: duplicateResult.matchedProperty
+        };
+      }
     } catch (error) {
       console.error('Error saving listing:', error);
-      throw error;
+      return { status: 'error' };
     }
   }
 
@@ -515,8 +543,16 @@ export class Yad2Scraper {
     created: number;
     updated: number;
     duplicates: number;
+    outdated: number;
     message: string;
     errors?: string[];
+    comparisons?: Array<{
+      scraped: any;
+      existing: any;
+      type: 'duplicate' | 'outdated';
+      crossPlatform?: boolean;
+      hoursSinceUpdate?: number;
+    }>;
   }> {
     try {
       const listings = await this.scrapeYad2(url, maxListings);
@@ -524,15 +560,23 @@ export class Yad2Scraper {
       let createdCount = 0;
       let updatedCount = 0;
       let duplicateCount = 0;
+      let outdatedCount = 0;
       const errors: string[] = [];
+      const comparisons: Array<{
+        scraped: any;
+        existing: any;
+        type: 'duplicate' | 'outdated';
+        crossPlatform?: boolean;
+        hoursSinceUpdate?: number;
+      }> = [];
 
       for (const listing of listings) {
         try {
-          // Validate price before saving
+          // Allow listings without price but log a warning
           if (listing.price === 0) {
-            console.warn(`No price found for listing ${listing.title}, skipping...`);
-            errors.push(`No price found for listing: ${listing.title}`);
-            continue; // Skip listings without prices
+            console.warn(`No price found for listing ${listing.title}, saving anyway with price as 0`);
+            errors.push(`Warning: No price found for listing: ${listing.title}`);
+            // Don't skip, continue processing
           }
 
           if (listing.price > 99999999) {
@@ -543,7 +587,7 @@ export class Yad2Scraper {
 
           const result = await this.saveListing(listing);
 
-          switch (result) {
+          switch (result.status) {
             case 'created':
               createdCount++;
               savedCount++;
@@ -554,6 +598,50 @@ export class Yad2Scraper {
               break;
             case 'duplicate':
               duplicateCount++;
+              if (result.existingProperty) {
+                comparisons.push({
+                  scraped: {
+                    title: listing.title,
+                    price: listing.price,
+                    address: listing.location,
+                    rooms: listing.rooms,
+                    floor: listing.floor,
+                    size: listing.size_sqm,
+                    amenities: listing.amenities,
+                    description: listing.description,
+                    images: listing.image_urls,
+                    platform: 'yad2',
+                    url: listing.listing_url
+                  },
+                  existing: result.existingProperty,
+                  type: 'duplicate',
+                  crossPlatform: result.crossPlatform,
+                  hoursSinceUpdate: result.hoursSinceUpdate
+                });
+              }
+              break;
+            case 'outdated':
+              outdatedCount++;
+              if (result.existingProperty) {
+                comparisons.push({
+                  scraped: {
+                    title: listing.title,
+                    price: listing.price,
+                    address: listing.location,
+                    rooms: listing.rooms,
+                    floor: listing.floor,
+                    size: listing.size_sqm,
+                    amenities: listing.amenities,
+                    description: listing.description,
+                    images: listing.image_urls,
+                    platform: 'yad2',
+                    url: listing.listing_url
+                  },
+                  existing: result.existingProperty,
+                  type: 'outdated',
+                  hoursSinceUpdate: result.hoursSinceUpdate
+                });
+              }
               break;
           }
         } catch (error) {
@@ -573,13 +661,15 @@ export class Yad2Scraper {
       }
 
       return {
-        success: savedCount > 0,
-        listings: savedCount,
+        success: savedCount > 0 || comparisons.length > 0,
+        listings: listings.length,
         created: createdCount,
         updated: updatedCount,
         duplicates: duplicateCount,
+        outdated: outdatedCount,
         message: `Successfully processed ${listings.length} listings from Yad2`,
         errors: errors.length > 0 ? errors : undefined,
+        comparisons: comparisons.length > 0 ? comparisons : undefined,
       };
     } catch (error) {
       return {
@@ -588,6 +678,7 @@ export class Yad2Scraper {
         created: 0,
         updated: 0,
         duplicates: 0,
+        outdated: 0,
         message: error instanceof Error ? error.message : 'Unknown error occurred',
       };
     }

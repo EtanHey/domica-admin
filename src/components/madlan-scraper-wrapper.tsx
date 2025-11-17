@@ -47,6 +47,10 @@ interface MadlanListing {
   contactName: string;
   contactPhone: string;
   isPromoted: boolean;
+  sourceUrl?: string;
+  existingProperty?: any;
+  lastScrapedAt?: string;
+  isUpdate?: boolean;
 }
 
 interface SaveStatus {
@@ -74,6 +78,7 @@ export function MadlanScraperWrapper() {
   const [listings, setListings] = useState<MadlanListing[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isPrivateOnly, setIsPrivateOnly] = useState(false);
+  const [checkRecent, setCheckRecent] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(null);
   const [scrapingProgress, setScrapingProgress] = useState<ScrapingProgress | null>(null);
@@ -84,6 +89,9 @@ export function MadlanScraperWrapper() {
     totalFound: number;
     processed: number;
     timeElapsed: string;
+    skippedRecent?: number;
+    savedApiCalls?: number;
+    updated?: number;
   } | null>(null);
 
   // Auto-open modal when scraping completes
@@ -95,42 +103,55 @@ export function MadlanScraperWrapper() {
   }, [scrapingComplete, listings.length]);
 
   // Poll for real-time progress updates
-  const pollProgress = async (sessionId: string) => {
+  const pollProgress = (sessionId: string) => {
     const maxAttempts = 300; // 5 minutes max (every 1000ms)
     let attempts = 0;
-    
+    let pollingStopped = false;
+
+    const stopPolling = () => {
+      pollingStopped = true;
+      console.log('Polling manually stopped');
+    };
+
     const poll = async (): Promise<void> => {
+      if (pollingStopped) return;
+
       try {
         attempts++;
         const response = await fetch(`/api/scrape-madlan-progress?sessionId=${sessionId}`);
         const data = await response.json();
-        
+
         if (data.progress) {
           setScrapingProgress(data.progress);
-          
+
           // If complete or error, stop polling
           if (data.progress.stage === 'complete' || data.progress.stage === 'error') {
+            console.log('Polling stopped: stage is', data.progress.stage);
             return;
           }
-          
+
           // Continue polling if still in progress and under max attempts
-          if (attempts < maxAttempts) {
+          if (attempts < maxAttempts && !pollingStopped) {
             setTimeout(poll, 1000); // Poll every second
           }
-        } else if (attempts < maxAttempts) {
+        } else if (attempts < maxAttempts && !pollingStopped) {
           // No progress yet, keep polling
           setTimeout(poll, 1000);
         }
       } catch (error) {
         console.error('Progress polling error:', error);
         // Continue polling on error if under max attempts
-        if (attempts < maxAttempts) {
+        if (attempts < maxAttempts && !pollingStopped) {
           setTimeout(poll, 2000); // Wait a bit longer on error
         }
       }
     };
-    
+
+    // Start polling
     poll();
+
+    // Return function to stop polling
+    return stopPolling;
   };
 
   const handleSaveToSupabase = async () => {
@@ -186,10 +207,67 @@ export function MadlanScraperWrapper() {
       // Trigger success animation
       setSaveSuccess(true);
 
+      // After successful save, update the listings with fresh last_seen_at dates
+      // This ensures the UI shows current timestamps instead of old ones
+      if (data.updatedCount > 0 || data.savedCount > 0) {
+        // Re-check the URLs to get updated timestamps
+        const urls = listings.map(listing => {
+          // Construct the full URL if needed
+          if (!listing.sourceUrl || !listing.sourceUrl.includes('madlan.co.il')) {
+            return `https://www.madlan.co.il/listings/${listing.id}`;
+          }
+          return listing.sourceUrl;
+        });
+
+        try {
+          const checkResponse = await fetch('/api/check-madlan-scraped', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ urls }),
+          });
+
+          if (checkResponse.ok) {
+            const checkData = await checkResponse.json();
+
+            // Update listings with fresh timestamps
+            const updatedListings = listings.map(listing => {
+              const freshData = checkData.alreadyScraped?.find(
+                (scraped: any) => scraped.url.includes(listing.id) ||
+                                 scraped.title === listing.title
+              );
+
+              if (freshData) {
+                return {
+                  ...listing,
+                  lastScrapedAt: freshData.lastScrapedAt,
+                  existingProperty: {
+                    ...listing.existingProperty,
+                    last_seen_at: freshData.lastScrapedAt,
+                    updated_at: freshData.lastScrapedAt
+                  }
+                };
+              }
+              return listing;
+            });
+
+            setListings(updatedListings);
+          }
+        } catch (error) {
+          console.error('Error refreshing timestamps:', error);
+          // Non-critical error, don't show to user
+        }
+      }
+
       // Show success toast with detailed info
+      const savedCount = Number(data.savedCount) || 0;
+      const updatedCount = Number(data.updatedCount) || 0;
+      const skippedCount = Number(data.skippedDuplicates) || 0;
+      
       toast({
         title: "🎉 נכסים נשמרו בהצלחה!",
-        description: `נשמרו ${data.savedCount} נכסים חדשים${data.updatedCount > 0 ? `, עודכנו ${data.updatedCount}` : ''}${data.skippedDuplicates > 0 ? `, דילגו על ${data.skippedDuplicates} כפולים` : ''}`,
+        description: `נשמרו ${savedCount} נכסים חדשים${updatedCount > 0 ? `, עודכנו ${updatedCount}` : ''}${skippedCount > 0 ? `, דילגו על ${skippedCount} כפולים` : ''}`,
         className: "border-green-200 bg-green-50 text-green-800",
       });
 
@@ -235,8 +313,9 @@ export function MadlanScraperWrapper() {
     setSaveStatus(null);
     setListings([]);
     setLastScrapeStats(null);
-    
+
     const startTime = Date.now();
+    let stopPolling: (() => void) | null = null;
 
     try {
       // Modify URL to add private filter if needed
@@ -253,9 +332,9 @@ export function MadlanScraperWrapper() {
 
       // Generate unique session ID for progress tracking
       const sessionId = `madlan_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      
+
       // Start polling for progress updates
-      pollProgress(sessionId);
+      stopPolling = pollProgress(sessionId);
 
       // Start actual scraping with session ID
       const response = await fetch('/api/scrape-madlan', {
@@ -263,7 +342,7 @@ export function MadlanScraperWrapper() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ url: finalUrl, sessionId }),
+        body: JSON.stringify({ url: finalUrl, sessionId, checkRecent }),
       });
 
       if (!response.ok) {
@@ -271,7 +350,7 @@ export function MadlanScraperWrapper() {
       }
 
       const data = await response.json();
-      
+
       if (data.error) {
         throw new Error(data.error);
       }
@@ -279,15 +358,52 @@ export function MadlanScraperWrapper() {
       const endTime = Date.now();
       const timeElapsed = ((endTime - startTime) / 1000).toFixed(1) + ' שניות';
 
-      setListings(data.listings || []);
-      setLastScrapeStats({
-        totalFound: data.listings?.length || 0,
-        processed: data.listings?.length || 0,
-        timeElapsed
-      });
-      setScrapingComplete(true);
-      
-      // Clear progress after showing completion
+      // Check if property already exists but not allowing updates
+      if (data.alreadyExists && !data.isUpdate) {
+        setError(`הנכס כבר קיים במערכת: ${data.existingProperty?.title || 'נכס קיים'}`);
+        setListings([]);
+        setLastScrapeStats({
+          totalFound: 0,
+          processed: 0,
+          timeElapsed,
+          skippedRecent: 1,
+          savedApiCalls: 1
+        });
+        setScrapingComplete(false);
+      } else {
+        // Handle property update case
+        if (data.isUpdate && data.existingProperty) {
+          console.log('Property update detected:', data.existingProperty.title);
+          // Show update message
+          toast({
+            title: "🔄 עדכון נכס קיים",
+            description: `הנכס "${data.existingProperty.title}" נמצא במערכת ויעודכן עם הנתונים החדשים`,
+            className: "border-blue-200 bg-blue-50 text-blue-800",
+          });
+
+          // Mark the listings as updates and include existing property info
+          const listingsWithUpdateInfo = (data.listings || []).map((listing: MadlanListing) => ({
+            ...listing,
+            isUpdate: true,
+            existingProperty: data.existingProperty
+          }));
+          setListings(listingsWithUpdateInfo);
+        } else {
+          setListings(data.listings || []);
+        }
+        setLastScrapeStats({
+          totalFound: data.summary?.totalFound || data.listings?.length || 0,
+          processed: data.listings?.length || 0,
+          timeElapsed,
+          skippedRecent: data.summary?.skippedRecent,
+          savedApiCalls: data.summary?.savedApiCalls,
+          updated: data.summary?.updated
+        });
+        setScrapingComplete(true);
+      }
+
+      // Stop polling and clear progress after showing completion
+      if (stopPolling) stopPolling();
       setTimeout(() => {
         setScrapingProgress(null);
       }, 2000);
@@ -296,6 +412,8 @@ export function MadlanScraperWrapper() {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת הנתונים');
       setListings([]);
       setScrapingProgress(null);
+      // Stop polling on error too
+      if (stopPolling) stopPolling();
     } finally {
       setIsLoading(false);
     }
@@ -370,17 +488,32 @@ export function MadlanScraperWrapper() {
             </Button>
           </div>
 
-          <div className="flex items-center space-x-2 mb-4">
-            <Checkbox 
-              id="private-only"
-              checked={isPrivateOnly}
-              onCheckedChange={(checked) => setIsPrivateOnly(checked as boolean)}
-              disabled={isLoading}
-            />
-            <Label htmlFor="private-only" className="text-sm flex items-center gap-1">
-              <Target className="h-3 w-3" />
-              חיפוש עסקאות פרטיות בלבד
-            </Label>
+          <div className="flex flex-wrap gap-4 mb-4">
+            <div className="flex items-center space-x-2">
+              <Checkbox 
+                id="private-only"
+                checked={isPrivateOnly}
+                onCheckedChange={(checked) => setIsPrivateOnly(checked as boolean)}
+                disabled={isLoading}
+              />
+              <Label htmlFor="private-only" className="text-sm flex items-center gap-1">
+                <Target className="h-3 w-3" />
+                חיפוש עסקאות פרטיות בלבד
+              </Label>
+            </div>
+            
+            <div className="flex items-center space-x-2">
+              <Checkbox 
+                id="check-recent"
+                checked={checkRecent}
+                onCheckedChange={(checked) => setCheckRecent(checked as boolean)}
+                disabled={isLoading}
+              />
+              <Label htmlFor="check-recent" className="text-sm flex items-center gap-1 text-muted-foreground">
+                <Zap className="h-3 w-3" />
+                דלג על נכסים שנסרקו לאחרונה (איטי יותר)
+              </Label>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2 text-sm text-muted-foreground">
@@ -477,6 +610,11 @@ export function MadlanScraperWrapper() {
                   <div className="text-sm text-green-600 flex items-center gap-4">
                     <span>נמצאו {lastScrapeStats.totalFound} נכסים</span>
                     <span>זמן: {lastScrapeStats.timeElapsed}</span>
+                    {lastScrapeStats.skippedRecent && lastScrapeStats.skippedRecent > 0 && (
+                      <Badge className="bg-blue-100 text-blue-800">
+                        חסכנו {lastScrapeStats.savedApiCalls} קריאות API
+                      </Badge>
+                    )}
                     {saveSuccess && (
                       <Badge className="bg-green-200 text-green-800 animate-bounce">
                         נשמר! ✓

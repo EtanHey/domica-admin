@@ -96,8 +96,8 @@ export function PropertyGrid({
     );
   }
 
-  const properties = data?.properties || [];
-  const totalPages = data?.totalPages || 1;
+  const properties = data?.properties ?? [];
+  const totalPages = data?.totalPages ?? 1;
 
   if (!data || properties.length === 0) {
     return (
@@ -113,7 +113,7 @@ export function PropertyGrid({
   return (
     <div className="space-y-4">
       <p dir="rtl" className="text-muted-foreground">
-        מציג {activeProperties.length} מתוך {data.totalCount}{' '}
+        מציג {activeProperties.length} מתוך {data?.totalCount ?? 0}{' '}
         {listingType === ListingType.Rent
           ? 'דירות להשכרה'
           : listingType === ListingType.Sale
